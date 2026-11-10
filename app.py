@@ -1,6 +1,8 @@
 import hashlib
 import hmac
+import logging
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -13,6 +15,7 @@ from pydantic import BaseModel, Field
 # override=True: .env is mounted and may hold a newer DEVICE_IP than the container env
 load_dotenv(override=True)
 
+import alerts  # noqa: E402
 import tray  # noqa: E402
 from feeder import Feeder, decode_meal_plan  # noqa: E402  (needs env loaded)
 
@@ -26,6 +29,9 @@ COOKIE = "feeder_session"
 app = FastAPI(docs_url=None, redoc_url=None)
 feeder = Feeder()
 _failed_logins = []
+log = logging.getLogger("uvicorn.error")
+# How often to count scheduled feeds even when nobody has the app open (for the refill email)
+WATCH_SECONDS = int(os.environ.get("TRAY_WATCH_SECONDS", 300))
 
 
 def _sign(expires):
@@ -103,12 +109,31 @@ def logout(response: Response):
 def status():
     s = _device_call(feeder.status)
     s["tray"] = tray.sync(s["meals"])
+    alerts.check_soon()
     return s
 
 
 def _sync_tray():
     # Count scheduled feeds up to now before recording a new one, so they stay in order
     tray.sync(decode_meal_plan(feeder._last_dps.get(feeder.dp["meal_plan"])))
+
+
+def _watch_tray():
+    """Keep the tray up to date with scheduled feeds and send the refill email when due."""
+    while True:
+        try:
+            if feeder.dp["meal_plan"] not in feeder._last_dps:
+                feeder.raw_status()  # need the meal plan once; after that the cached one will do
+            _sync_tray()
+            alerts.check()
+        except Exception as e:
+            log.warning("Tray check failed: %s", e)
+        time.sleep(WATCH_SECONDS)
+
+
+@app.on_event("startup")
+def _start_watch():
+    threading.Thread(target=_watch_tray, daemon=True).start()
 
 
 @app.post("/api/feed", dependencies=[Depends(require_login)])
@@ -119,12 +144,15 @@ def feed(body: Feed):
     _device_call(feeder.feed, body.portions)
     if feeder.feed_trigger:
         tray.fed(1)
+        alerts.check_soon()
     return {"ok": True}
 
 
 @app.put("/api/tray", dependencies=[Depends(require_login)])
 def set_tray(body: TrayUpdate):
-    return tray.update(body.open, body.filled)
+    view = tray.update(body.open, body.filled)
+    alerts.check_soon()
+    return view
 
 
 @app.post("/api/tray/goto", dependencies=[Depends(require_login)])

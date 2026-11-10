@@ -107,6 +107,12 @@ def update(open_compartment=None, filled=None):
         return _view(s)
 
 
+def current():
+    """The tray as last recorded, without applying scheduled feeds."""
+    with _lock:
+        return _view(_load())
+
+
 def steps_to(target):
     with _lock:
         current = _load()["open"]
