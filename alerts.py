@@ -1,7 +1,8 @@
 """Emails a refill reminder when the tray is down to its last meal.
 
-One email per refill: once it's sent we stay quiet until the tray is marked as refilled
-(two or more full compartments again). If sending fails it's retried on the next check.
+Sent once when exactly one full compartment is left. After that we stay quiet until the tray
+is marked as refilled (two or more full compartments again), so marking it empty doesn't send
+anything. If sending fails it's retried on the next check.
 """
 
 import json
@@ -35,13 +36,9 @@ def _save(state):
     tmp.replace(STATE_FILE)
 
 
-def _email(full):
-    if full == 1:
-        subject = "Knight's feeder: last meal left, time to refill"
-        lead = "Knight's feeder is down to its <b>last compartment</b> of food."
-    else:
-        subject = "Knight's feeder is empty, refill now"
-        lead = "Knight's feeder has <b>no food left</b>."
+def _email():
+    subject = "Knight's feeder: one meal left, time to refill"
+    lead = "Knight's feeder is down to its <b>last meal</b>."
     link = f'<p><a href="{APP_URL}">Open the feeder app</a></p>' if APP_URL else ""
     body = (f"<p>{lead}</p><p>Please refill the tray, then tap <b>Refilled</b> in the app "
             f"so it knows the compartments are full again.</p>{link}")
@@ -59,9 +56,9 @@ def check():
             if state["refill_sent"]:
                 _save({"refill_sent": False})
             return
-        if state["refill_sent"]:
+        if full != 1 or state["refill_sent"]:
             return
-        if _email(full):
+        if _email():
             _save({"refill_sent": True})
         else:
             log.warning("Refill email not sent; will retry on the next check")

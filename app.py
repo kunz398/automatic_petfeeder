@@ -17,7 +17,7 @@ load_dotenv(override=True)
 
 import alerts  # noqa: E402
 import tray  # noqa: E402
-from feeder import Feeder, decode_meal_plan  # noqa: E402  (needs env loaded)
+from feeder import Feeder, WrongNetwork, decode_meal_plan  # noqa: E402  (needs env loaded)
 
 APP_PASSWORD = os.environ["APP_PASSWORD"]
 SESSION_SECRET = os.environ["SESSION_SECRET"].encode()
@@ -107,15 +107,29 @@ def logout(response: Response):
 
 @app.get("/api/status", dependencies=[Depends(require_login)])
 def status():
-    s = _device_call(feeder.status)
-    s["tray"] = tray.sync(s["meals"])
+    try:
+        s = feeder.status()
+        s["tray"] = tray.sync(s["meals"])
+    except Exception as e:
+        # Feeder unreachable: still show the tray and the last schedule we saw
+        log.warning("Feeder status failed: %s", e)
+        plan = feeder._last_dps.get(feeder.dp["meal_plan"])
+        _sync_tray()
+        s = {"online": False, "error": f"Feeder unreachable: {e}",
+             "wrong_network": isinstance(e, WrongNetwork),
+             "meals": decode_meal_plan(plan) if plan else None,
+             "feed_mode": "trigger" if feeder.feed_trigger else "portions",
+             "battery": feeder._last_dps.get(feeder.dp["battery"]),
+             "job": feeder.job, "dps": feeder._last_dps, "tray": tray.current()}
     alerts.check_soon()
     return s
 
 
 def _sync_tray():
     # Count scheduled feeds up to now before recording a new one, so they stay in order
-    tray.sync(decode_meal_plan(feeder._last_dps.get(feeder.dp["meal_plan"])))
+    plan = feeder._last_dps.get(feeder.dp["meal_plan"])
+    if plan:  # without a plan, syncing would skip past feeds we can't count yet
+        tray.sync(decode_meal_plan(plan))
 
 
 def _watch_tray():
@@ -180,6 +194,6 @@ if (STATIC / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=STATIC / "assets"), name="assets")
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def index():
     return FileResponse(STATIC / "index.html")

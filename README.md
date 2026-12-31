@@ -73,6 +73,11 @@ Optional extra security: put a Cloudflare Access policy (email OTP) on the hostn
   new IP and writes it to `DEVICE_IP` in `.env`. This is why the container uses host networking.
   A DHCP reservation for the feeder (MAC in `devices.json`) avoids the delay altogether.
 
+- **If the server fails over to another Wi-Fi**, the feeder is out of reach until the server is back
+  on the feeder's network. The app says so and reconnects by itself. Meanwhile scheduled meals still
+  run on the feeder, the tray is still tracked and refill emails still go out, but "Feed now" and
+  schedule changes don't work.
+
 - The feeder accepts only a few connections at once. If the web app says "unreachable"
   while the phone app is open, close the phone app and refresh.
 - Login sessions last 30 days. Cookies are `Secure`, so log in through the tunnel URL (https) or

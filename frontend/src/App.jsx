@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, AuthError } from "./api.js";
 import Login from "./components/Login.jsx";
 import FeedCard from "./components/FeedCard.jsx";
@@ -18,24 +18,52 @@ export default function App() {
 
   const notify = useCallback((msg, kind = "info") => setToast({ msg, kind, id: Date.now() }), []);
 
+  // Status calls can take a while (the feeder is slow to answer), so several may overlap.
+  // Only the newest one is used, and a tray change made meanwhile isn't undone by an older one.
+  const loadSeq = useRef(0);
+  const trayEdits = useRef(0);
+
   const load = useCallback(async () => {
+    const id = ++loadSeq.current;
+    const editsAtStart = trayEdits.current;
     setRefreshing(true);
     try {
-      setStatus(await api("/api/status"));
-      setError(null);
+      const s = await api("/api/status");
+      if (id !== loadSeq.current) return;
+      setStatus((prev) => (prev && editsAtStart !== trayEdits.current ? { ...s, tray: prev.tray } : s));
+      setError(s.online === false ? s.error : null);
       setView("ready");
     } catch (e) {
+      if (id !== loadSeq.current) return;
       if (e instanceof AuthError) return setView("login");
       setError(e.message);
       setView("ready");
     } finally {
-      setRefreshing(false);
+      if (id === loadSeq.current) setRefreshing(false);
     }
   }, []);
+
+  // Show a tray change straight away instead of waiting for the next status
+  const applyTray = useCallback((tray) => {
+    trayEdits.current++;
+    setStatus((prev) => prev && { ...prev, tray });
+  }, []);
+
+  function loggedIn() {
+    setView("loading");
+    load();
+  }
 
   useEffect(() => {
     load();
   }, [load]);
+
+  // While the server is on the backup Wi-Fi, keep checking so the page recovers by itself
+  useEffect(() => {
+    if (!status?.wrong_network) return;
+    const t = setTimeout(load, 30000);
+    return () => clearTimeout(t);
+  }, [status, load]);
 
   // Follow the tray while it turns, then report how it went
   const turning = !!status?.job?.running;
@@ -55,7 +83,10 @@ export default function App() {
 
   async function logout() {
     await api("/api/logout", { method: "POST" }).catch(() => {});
+    loadSeq.current++; // drop any status call still on its way
+    setRefreshing(false);
     setStatus(null);
+    setError(null);
     setView("login");
   }
 
@@ -89,9 +120,14 @@ export default function App() {
         )}
       </header>
 
-      {view === "loading" && <div className="loader" aria-label="Loading" />}
+      {view === "loading" && (
+        <div className="loading">
+          <div className="loader" aria-label="Loading" />
+          <p className="muted">Connecting to the feeder…</p>
+        </div>
+      )}
 
-      {view === "login" && <Login onLoggedIn={load} notify={notify} />}
+      {view === "login" && <Login onLoggedIn={loggedIn} notify={notify} />}
 
       {view === "ready" && (
         <main className="stack">
@@ -109,12 +145,13 @@ export default function App() {
               tray={status.tray}
               job={status.job}
               feeding={feeding}
+              onTray={applyTray}
               onChanged={load}
               guarded={guarded}
               notify={notify}
             />
           )}
-          {status && (
+          {Array.isArray(status?.meals) && (
             <Schedule meals={status.meals} onSaved={load} guarded={guarded} notify={notify} />
           )}
           {status && (

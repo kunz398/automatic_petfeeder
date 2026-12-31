@@ -17,15 +17,17 @@ export default function Schedule({ meals: saved, onSaved, guarded, notify }) {
   const [busy, setBusy] = useState(false);
   const itemRefs = useRef({});
 
-  // Reset local edits whenever the feeder reports a new schedule
-  useEffect(() => setMeals(saved), [saved]);
+  // Reset local edits when the feeder reports a different schedule. Every status refresh
+  // brings a new array, so compare contents or unsaved edits get wiped on each refresh.
+  const savedKey = JSON.stringify(saved);
+  useEffect(() => setMeals(JSON.parse(savedKey)), [savedKey]);
 
   // Bring the meal being edited into view (e.g. after tapping it in the calendar)
   useEffect(() => {
     if (open != null) itemRefs.current[open]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [open]);
 
-  const dirty = useMemo(() => JSON.stringify(meals) !== JSON.stringify(saved), [meals, saved]);
+  const dirty = useMemo(() => JSON.stringify(meals) !== savedKey, [meals, savedKey]);
   const sorted = meals.map((m, i) => ({ m, i })).sort((a, b) => byTime(a.m, b.m));
   const canAdd = meals.length < MAX_MEALS;
 

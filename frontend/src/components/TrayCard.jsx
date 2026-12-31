@@ -20,7 +20,7 @@ function wedge(center) {
   return `M${x0},${y0} A${R_OUT},${R_OUT} 0 0 1 ${x1},${y1} L${x2},${y2} A${R_IN},${R_IN} 0 0 0 ${x3},${y3} Z`;
 }
 
-export default function TrayCard({ tray, job, feeding, onChanged, guarded, notify }) {
+export default function TrayCard({ tray, job, feeding, onTray, onChanged, guarded, notify }) {
   const [pick, setPick] = useState(null);
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -39,7 +39,8 @@ export default function TrayCard({ tray, job, feeding, onChanged, guarded, notif
   async function call(fn, msg) {
     setBusy(true);
     try {
-      await guarded(fn);
+      const res = await guarded(fn);
+      if (res?.filled) onTray(res); // PUT /api/tray answers with the new tray
       if (msg) notify(msg, "success");
       setPick(null);
       onChanged();
@@ -136,8 +137,8 @@ export default function TrayCard({ tray, job, feeding, onChanged, guarded, notif
               Turning… {job.done}/{job.total}
             </div>
           ) : (
-            <div className={full === 0 ? "tray-warn" : "muted"}>
-              {full === 0 ? "All empty, time to refill" : `${full} of ${total} filled`}
+            <div className={full <= 1 ? "tray-warn" : "muted"}>
+              {full === 0 ? "All empty, time to refill" : full === 1 ? "One meal left, refill soon" : `${full} of ${total} filled`}
             </div>
           )}
           <div className="legend small-text muted">

@@ -43,7 +43,11 @@ export default function FeedCard({ status, error, refreshing, onRefresh, guarded
   // Tray feeders (Genio): one press turns to the next compartment, so no portion count
   const trigger = status?.feed_mode === "trigger";
   const turning = !!status?.job?.running;
-  const next = status ? nextMeal(status.meals) : null;
+  const next = status?.meals ? nextMeal(status.meals) : null;
+  const battery = typeof status?.battery === "number" ? status.battery : null;
+  // The feeder doesn't report its power source. In an unplug test the battery read 97-99% on
+  // battery and a steady 100% on mains, so this is a guess (a recharging battery also reads low).
+  const pluggedIn = battery != null && battery >= 100;
   const fault = status?.fault && status.fault !== 0 && status.fault !== "0" ? status.fault : null;
 
   return (
@@ -53,6 +57,20 @@ export default function FeedCard({ status, error, refreshing, onRefresh, guarded
           <span className="dot" />
           {online ? (fault ? `Fault: ${fault}` : "Online") : "Offline"}
         </span>
+        {online && battery != null && (pluggedIn ? (
+          <span className="plugged" role="img" aria-label="Plugged in" title="Plugged in">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+              strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4" />
+            </svg>
+          </span>
+        ) : (
+          <span className={`battery ${battery <= 20 ? "low" : ""}`} title="On battery">
+            <span className="battery-body"><span style={{ width: `${Math.max(0, battery)}%` }} /></span>
+            {battery}%
+          </span>
+        ))}
+        <span className="spacer" />
         <button className="ghost small" onClick={onRefresh} disabled={refreshing}>
           <span className={refreshing ? "spin" : ""}>↻</span> Refresh
         </button>

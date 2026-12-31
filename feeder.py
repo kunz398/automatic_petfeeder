@@ -1,6 +1,8 @@
 """Local (LAN) control of a Tuya-based feeder such as the Mirabella Genio 6 meal feeder."""
 
 import base64
+import ipaddress
+import json
 import logging
 import os
 import re
@@ -14,6 +16,47 @@ log = logging.getLogger("uvicorn.error")
 # .env is mounted into the container so a rediscovered IP survives restarts
 ENV_FILE = Path(os.environ.get("ENV_FILE", Path(__file__).parent / ".env"))
 RESCAN_COOLDOWN = 60
+# While the server is on another network the feeder most likely isn't here, so look less often
+AWAY_RESCAN_COOLDOWN = 600
+# Last data points the feeder sent, so a restart while it's out of reach still knows the schedule
+DPS_FILE = Path(os.environ.get("STATE_DIR", Path(__file__).parent / "data")) / "feeder.json"
+
+
+class WrongNetwork(ConnectionError):
+    """The server is on a different network from the feeder (e.g. failed over to backup Wi-Fi)."""
+
+    def __init__(self):
+        super().__init__("the server is on the backup Wi-Fi, which can't reach the feeder. "
+                         "Scheduled meals still run on the feeder itself, and this will "
+                         "reconnect when the main Wi-Fi is back")
+
+
+def _on_local_network(ip):
+    """Whether `ip` is on a network this machine is directly connected to right now."""
+    try:
+        routes = [line.split() for line in Path("/proc/net/route").read_text().splitlines()[1:]]
+        addr = int.from_bytes(ipaddress.IPv4Address(ip).packed, "little")  # /proc byte order
+    except (OSError, ValueError):
+        return True  # can't tell, so just try to connect
+    return any(int(r[2], 16) == 0 and int(r[7], 16) and addr & int(r[7], 16) == int(r[1], 16)
+               for r in routes)
+
+
+def _load_dps():
+    try:
+        return json.loads(DPS_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_dps(dps):
+    try:
+        DPS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = DPS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dps))
+        tmp.replace(DPS_FILE)
+    except (OSError, TypeError) as e:
+        log.warning("Couldn't save the feeder's state: %s", e)
 
 
 def _save_env(key, value):
@@ -87,7 +130,7 @@ class Feeder:
         self.dp = {
             name: str(os.environ.get(f"DP_{name.upper()}", default))
             for name, default in [("meal_plan", 1), ("manual_feed", 3), ("feed_state", 4),
-                                  ("fault", 14), ("feed_report", 15)]
+                                  ("fault", 14), ("feed_report", 15), ("battery", 10)]
         }
         # "portions": manual feed DP takes a portion count. "trigger": it's a boolean that turns
         # the tray one compartment per press (Genio).
@@ -95,9 +138,10 @@ class Feeder:
         # Time for the tray to finish turning before the next press (it takes ~15s)
         self.turn_time = float(os.environ.get("TRAY_TURN_SECONDS", 20))
         self.job = None  # background tray turn: {"target", "total", "done", "running", "error"}
-        self._last_dps = {}
+        self._last_dps = _load_dps()
         self.device_id = os.environ["DEVICE_ID"]
         self._last_scan = 0.0
+        self._last_away_scan = 0.0
         self._connect(os.environ["DEVICE_IP"])
         # The feeder only accepts a few connections at once; serialise our access.
         self.lock = threading.Lock()
@@ -134,7 +178,29 @@ class Feeder:
         _save_env("DEVICE_IP", ip)
         return True
 
+    def _scan_while_away(self):
+        """Check in the background whether the feeder was moved to the network we're on now."""
+        if time.time() - self._last_away_scan < AWAY_RESCAN_COOLDOWN:
+            return
+        self._last_away_scan = time.time()
+
+        def scan():
+            try:
+                ip = tinytuya.find_device(dev_id=self.device_id).get("ip")
+                if ip and ip != self.ip:
+                    log.warning("Feeder found on this network at %s (was %s)", ip, self.ip)
+                    with self.lock:
+                        self._connect(ip)
+                        _save_env("DEVICE_IP", ip)
+            except Exception as e:
+                log.warning("Scan for the feeder failed: %s", e)
+
+        threading.Thread(target=scan, daemon=True).start()
+
     def _with_rediscovery(self, fn):
+        if not _on_local_network(self.ip):
+            self._scan_while_away()
+            raise WrongNetwork()
         try:
             return fn()
         except OSError:
@@ -154,7 +220,10 @@ class Feeder:
                 return self._last_dps
             self.lock.acquire()
         try:
-            self._last_dps = self._with_rediscovery(self._read_dps)
+            dps = self._with_rediscovery(self._read_dps)
+            if dps != self._last_dps:
+                _save_dps(dps)
+            self._last_dps = dps
             return self._last_dps
         finally:
             self.lock.release()
@@ -174,6 +243,7 @@ class Feeder:
             "meals": decode_meal_plan(dps.get(self.dp["meal_plan"])),
             "feed_state": dps.get(self.dp["feed_state"]),
             "fault": dps.get(self.dp["fault"]),
+            "battery": dps.get(self.dp["battery"]),
             **_decode_feed_report(dps.get(self.dp["feed_report"])),
             "feed_mode": "trigger" if self.feed_trigger else "portions",
             "job": self.job,

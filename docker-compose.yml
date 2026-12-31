@@ -6,13 +6,16 @@ services:
     # Host networking so the app can hear the feeder's LAN broadcasts and find it if its IP
     # changes. Still only reachable from this machine; cloudflared points at http://localhost:8090
     network_mode: host
+    # Fixed DNS: otherwise the container keeps the DNS server of whichever Wi-Fi was up when it
+    # started, and emails fail after the server switches network
+    dns: [1.1.1.1, 8.8.8.8]
     command: ["uvicorn", "app:app", "--host", "127.0.0.1", "--port", "8090",
               "--proxy-headers", "--forwarded-allow-ips", "*"]
     # Run as the owner of .env so a rediscovered DEVICE_IP can be written back to it
     user: "1000:1000"
     volumes:
       - ./.env:/app/.env
-      - ./data:/app/data            # tray position (data/tray.json)
+      - ./data:/app/data            # tray position, last feeder state
       - /etc/localtime:/etc/localtime:ro   # host timezone, for working out scheduled feeds
     restart: unless-stopped
     healthcheck:
